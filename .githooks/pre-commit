@@ -1,0 +1,33 @@
+#!/bin/sh
+# Rebuild the PDF from the *staged* sources and add it to the commit, so the
+# committed PDF always matches the committed .typ files. Unstaged edits are
+# ignored: the build runs on a copy of the index, not on the working tree.
+# Skip once with `git commit --no-verify`.
+set -e
+
+main=poster.typ
+pdf=${main%.typ}.pdf
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# Export exactly what is staged (what `git stash --keep-index` would leave),
+# without touching the working tree.
+git checkout-index --all --prefix="$tmp/"
+
+# Fixed timestamp: the same sources give a byte-identical PDF, so a commit that
+# does not change the output does not store a new copy of the PDF.
+if ! out=$(SOURCE_DATE_EPOCH=0 typst compile --root "$tmp" --font-path "$tmp/fonts" "$tmp/$main" "$tmp/$pdf" 2>&1); then
+    echo "$out" >&2
+    echo "pre-commit: the staged $main does not compile, commit aborted." >&2
+    exit 1
+fi
+
+blob=$(git hash-object -w "$tmp/$pdf")
+git update-index --add --cacheinfo 100644,"$blob","$pdf"
+
+# Nothing else left unstaged: also refresh the working copy, so `git status`
+# is clean after the commit.
+if git diff --quiet -- . ":(exclude)$pdf"; then
+    cp "$tmp/$pdf" "$pdf"
+fi
